@@ -3493,6 +3493,72 @@
       &quot;$ref&quot;: &quot;#/components/responses/Problem&quot;
     }
   }
+}</pre></details></section><section><h2><code>GET /api/v1/workspaces/{id}/tara-imports/{resource_id}/images/{n}</code></h2><h3>读取原始工作簿中的第 n 张图像</h3><p>n 从 0 开始，顺序与来源资源的 images 列表一致；Content-Type 为该图像的 mime。</p><details><summary>参数、请求与响应</summary><pre>{
+  &quot;summary&quot;: &quot;读取原始工作簿中的第 n 张图像&quot;,
+  &quot;operationId&quot;: &quot;getTaraSourceImage&quot;,
+  &quot;tags&quot;: [
+    &quot;工作区&quot;
+  ],
+  &quot;parameters&quot;: [
+    {
+      &quot;$ref&quot;: &quot;#/components/parameters/WorkspaceID&quot;
+    },
+    {
+      &quot;name&quot;: &quot;resource_id&quot;,
+      &quot;in&quot;: &quot;path&quot;,
+      &quot;required&quot;: true,
+      &quot;schema&quot;: {
+        &quot;type&quot;: &quot;string&quot;,
+        &quot;minLength&quot;: 1
+      }
+    },
+    {
+      &quot;name&quot;: &quot;n&quot;,
+      &quot;in&quot;: &quot;path&quot;,
+      &quot;required&quot;: true,
+      &quot;schema&quot;: {
+        &quot;type&quot;: &quot;integer&quot;,
+        &quot;minimum&quot;: 0
+      }
+    }
+  ],
+  &quot;responses&quot;: {
+    &quot;200&quot;: {
+      &quot;description&quot;: &quot;成功&quot;,
+      &quot;headers&quot;: {
+        &quot;X-Request-ID&quot;: {
+          &quot;description&quot;: &quot;本次请求的追踪标识。&quot;,
+          &quot;schema&quot;: {
+            &quot;type&quot;: &quot;string&quot;
+          }
+        },
+        &quot;Location&quot;: {
+          &quot;description&quot;: &quot;创建的资源地址（仅创建响应）。&quot;,
+          &quot;schema&quot;: {
+            &quot;type&quot;: &quot;string&quot;
+          }
+        }
+      },
+      &quot;content&quot;: {
+        &quot;image/png&quot;: {
+          &quot;schema&quot;: {
+            &quot;type&quot;: &quot;string&quot;,
+            &quot;format&quot;: &quot;binary&quot;
+          }
+        },
+        &quot;image/jpeg&quot;: {
+          &quot;schema&quot;: {
+            &quot;type&quot;: &quot;string&quot;,
+            &quot;format&quot;: &quot;binary&quot;
+          }
+        }
+      }
+    },
+    &quot;default&quot;: {
+      &quot;$ref&quot;: &quot;#/components/responses/Problem&quot;
+    }
+  },
+  &quot;description&quot;: &quot;n 从 0 开始，顺序与来源资源的 images 列表一致；Content-Type 为该图像的 mime。&quot;
 }</pre></details></section><section><h2><code>GET /api/v1/model-providers</code></h2><h3>查询模型服务</h3><p></p><details><summary>参数、请求与响应</summary><pre>{
   &quot;summary&quot;: &quot;查询模型服务&quot;,
   &quot;operationId&quot;: &quot;getModelProviders&quot;,

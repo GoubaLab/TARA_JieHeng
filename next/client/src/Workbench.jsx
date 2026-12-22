@@ -250,21 +250,25 @@ export default function Workbench() {
     window.addEventListener("hashchange", h);
     return () => window.removeEventListener("hashchange", h);
   }, []);
+  // projectOnly refetches just the open project and its review, which is all a change to it can
+  // alter. The project list (every page of it) and the catalog come with the route or 刷新数据.
   const reload = useCallback(
-    async ({ quiet = false } = {}) => {
+    async ({ quiet = false, projectOnly = false } = {}) => {
       const seq = ++sequence.current;
       setError("");
       if (!quiet) setLoading(true);
       try {
         const [list, library, workspace, inspection] = await Promise.all([
-          allWorkspaces(),
-          request("/catalog"),
+          projectOnly ? null : allWorkspaces(),
+          projectOnly ? null : request("/catalog"),
           id ? request("/workspaces/" + id) : null,
           id ? request("/workspaces/" + id + "/review") : null,
         ]);
         if (seq !== sequence.current) return;
-        setProjects(list.items);
-        setCatalog(library);
+        if (!projectOnly) {
+          setProjects(list.items);
+          setCatalog(library);
+        }
         setWs(workspace);
         setReview(inspection);
       } catch (e) {
@@ -280,7 +284,8 @@ export default function Workbench() {
   }, [reload]);
   const save = async (action, payload) => {
     const result = await command(ws, action, payload);
-    if (activeWorkspaceId.current === ws.id) await reload({ quiet: true });
+    if (activeWorkspaceId.current === ws.id)
+      await reload({ quiet: true, projectOnly: true });
     return result;
   };
   const openIssue = (issue) => {
@@ -587,7 +592,7 @@ export default function Workbench() {
                       style={{ width: 210 }}
                       options={projects.map((p) => ({
                         value: p.id,
-                        label: p.title,
+                        label: p.id === ws.id ? ws.title : p.title,
                       }))}
                       onChange={(v) => navigate("overview", v)}
                     />

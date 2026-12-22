@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -135,7 +136,7 @@ func TestHTTPStreamingLimitJSONAndContentType(t *testing.T) {
 			t.Fatalf("invalid JSON got %d %s", w.Code, w.Body.String())
 		}
 	}
-	r := httptest.NewRequest("PUT", "http://localhost"+path, strings.NewReader(`{"purpose":"`+strings.Repeat("x", int(maxHTTPBody))+`"}`))
+	r := httptest.NewRequest("PUT", "http://localhost"+path, strings.NewReader(`{"purpose":"`+strings.Repeat("x", int(DefaultMaxBodyBytes))+`"}`))
 	r.RemoteAddr = "127.0.0.1:1234"
 	r.ContentLength = -1
 	r.Header.Set("Content-Type", "application/json")
@@ -323,5 +324,43 @@ func TestHTTPRegulationParentAndPhysicalPageDecorationIsIsolated(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The public repository ships without reference data. Asking for recommendations is then a
+// known state with a reason the user can act on, not an internal error.
+func TestHTTPReferenceDataUnavailableIsNotAnInternalError(t *testing.T) {
+	h, _, _ := httpTestServer(t)
+	key := httpCreate(t, h)
+	w := httpCall(h, "GET", "/api/v1/workspaces/"+key+"/recommendations?asset_id=a-1&reference=systems:1", "", nil)
+	problem := httpObject(t, w)
+	if w.Code != 503 || problem["detail"] != ErrReferenceDataUnavailable.Error() {
+		t.Fatal(w.Code, problem)
+	}
+}
+
+// Built files under HTTPServer.ImmutableAssets are named by their content, so browsers may keep
+// them; the page that names them, and everything else, is no-store.
+func TestHTTPCachesOnlyContentNamedAssets(t *testing.T) {
+	_, repo, _ := httpTestServer(t)
+	root := t.TempDir()
+	web := filepath.Join(root, "next", "web")
+	if e := os.MkdirAll(filepath.Join(web, "assets"), 0o700); e != nil {
+		t.Fatal(e)
+	}
+	os.WriteFile(filepath.Join(web, "index.html"), []byte(`<script src="/assets/index-abc123.js"></script>`), 0o600)
+	os.WriteFile(filepath.Join(web, "assets", "index-abc123.js"), []byte("console.log(1)"), 0o600)
+	h := NewHTTPHandler(repo, httpCatalog, root, nil)
+	defer h.(*HTTPServer).Close()
+	for path, want := range map[string]string{
+		"/assets/index-abc123.js": "private, max-age=31536000, immutable",
+		"/":                       "no-store",
+		"/workspaces":             "no-store",
+		"/assets/missing-1.js":    "no-store",
+		"/api/v1/health":          "no-store",
+	} {
+		if got := httpCall(h, "GET", path, "", nil).Header().Get("Cache-Control"); got != want {
+			t.Errorf("%s: Cache-Control %q, want %q", path, got, want)
+		}
 	}
 }

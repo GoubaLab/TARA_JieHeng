@@ -50,10 +50,20 @@ func taraFixture(t *testing.T) []byte {
 func taraPayload(data []byte) Object {
 	return Object{"filename": "synthetic.xlsx", "content_base64": base64.StdEncoding.EncodeToString(data)}
 }
+
+// taraImport is the workbook read as Repository.Change reads it before applying it.
+func taraImport(t *testing.T, data []byte) Object {
+	t.Helper()
+	incoming, err := ResolveTaraImport(taraPayload(data), DefaultTaraImportLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return incoming
+}
 func TestTaraFullImportRoundTripAndRecalculation(t *testing.T) {
 	data := taraFixture(t)
 	original := NewWorkspace("test", "")
-	ws, _, e := Apply(original, "import-tara", taraPayload(data))
+	ws, _, e := Apply(original, "import-tara", taraImport(t, data))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -73,7 +83,7 @@ func TestTaraFullImportRoundTripAndRecalculation(t *testing.T) {
 	if dInt(evaluation["level"]) != 3 || dInt(evaluation["residual"]) != 2 || dBool(evaluation["decision_stale"]) || dBool(review["ready"]) {
 		t.Fatal(evaluation, review["ready"])
 	}
-	if _, _, e = Apply(ws, "import-tara", taraPayload(data)); e == nil {
+	if _, _, e = Apply(ws, "import-tara", taraImport(t, data)); e == nil {
 		t.Fatal("overwrite accepted")
 	}
 	// Moving/resaving a catalog graph must not generate duplicate assets.
@@ -133,7 +143,7 @@ func TestTaraFullImportRoundTripAndRecalculation(t *testing.T) {
 		t.Fatal("original mutated")
 	}
 }
-func TestTaraRejectsBrokenWorkbooksAtomically(t *testing.T) {
+func TestTaraRejectsBrokenWorkbooks(t *testing.T) {
 	for _, tc := range []struct{ name, sheet, cell, value string }{{"header", "威胁场景", "A3", "wrong"}, {"reference", "威胁场景", "G4", "DS-999"}, {"score", "风险评估与处置", "D4", "1"}, {"method", "概述、方法与依据", "A1", "different method"}, {"path", "攻击路径", "B4", "TS-999"}, {"potential", "攻击路径", "G4", "999999"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, e := excelize.OpenReader(bytes.NewReader(taraFixture(t)))
@@ -143,13 +153,8 @@ func TestTaraRejectsBrokenWorkbooksAtomically(t *testing.T) {
 			defer f.Close()
 			f.SetCellStr(tc.sheet, tc.cell, tc.value)
 			b, _ := f.WriteToBuffer()
-			original := NewWorkspace("test", "")
-			before := Digest(original)
-			if _, _, e := Apply(original, "import-tara", taraPayload(b.Bytes())); e == nil {
+			if _, e := ResolveTaraImport(taraPayload(b.Bytes()), DefaultTaraImportLimits()); e == nil {
 				t.Fatal("invalid input accepted")
-			}
-			if Digest(original) != before {
-				t.Fatal("partial write")
 			}
 		})
 	}
@@ -211,7 +216,7 @@ func TestLocalTaraWorkbook(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	ws, e := buildTaraImport(Object{"filename": filepath.Base(path), "content_base64": base64.StdEncoding.EncodeToString(data)})
+	ws, e := ResolveTaraImport(Object{"filename": filepath.Base(path), "content_base64": base64.StdEncoding.EncodeToString(data)}, DefaultTaraImportLimits())
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -248,7 +253,7 @@ func TestTaraThresholdEdgesAndValidationGate(t *testing.T) {
 	if !ok || level != 2 || dInt(score) != 100 {
 		t.Fatal(level, score)
 	}
-	ws, _, e := Apply(NewWorkspace("test", ""), "import-tara", taraPayload(taraFixture(t)))
+	ws, _, e := Apply(NewWorkspace("test", ""), "import-tara", taraImport(t, taraFixture(t)))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -268,7 +273,7 @@ func TestTaraThresholdEdgesAndValidationGate(t *testing.T) {
 }
 
 func TestTaraReferencesWithoutImportedCollections(t *testing.T) {
-	ws, _, err := Apply(NewWorkspace("synthetic", ""), "import-tara", taraPayload(taraFixture(t)))
+	ws, _, err := Apply(NewWorkspace("synthetic", ""), "import-tara", taraImport(t, taraFixture(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +304,7 @@ func TestTaraReferencesWithoutImportedCollections(t *testing.T) {
 	}
 }
 func TestTaraCoefficientDamageSelectionUsesWeightedTotal(t *testing.T) {
-	ws, _, e := Apply(NewWorkspace("synthetic", ""), "import-tara", taraPayload(taraFixture(t)))
+	ws, _, e := Apply(NewWorkspace("synthetic", ""), "import-tara", taraImport(t, taraFixture(t)))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -329,7 +334,7 @@ func TestTaraCoefficientDamageSelectionUsesWeightedTotal(t *testing.T) {
 	}
 }
 func TestTaraGoalsAndEvidenceRequireCurrentContext(t *testing.T) {
-	ws, _, e := Apply(NewWorkspace("synthetic", ""), "import-tara", taraPayload(taraFixture(t)))
+	ws, _, e := Apply(NewWorkspace("synthetic", ""), "import-tara", taraImport(t, taraFixture(t)))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -386,7 +391,7 @@ func TestTaraGoalsAndEvidenceRequireCurrentContext(t *testing.T) {
 	}
 }
 func TestTaraCatalogModeSurvivesLegacyArchitectureWrite(t *testing.T) {
-	ws, _, e := Apply(NewWorkspace("synthetic", ""), "import-tara", taraPayload(taraFixture(t)))
+	ws, _, e := Apply(NewWorkspace("synthetic", ""), "import-tara", taraImport(t, taraFixture(t)))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -399,7 +404,7 @@ func TestTaraCatalogModeSurvivesLegacyArchitectureWrite(t *testing.T) {
 }
 
 func TestTaraExportRetainsEditedAssetMetadata(t *testing.T) {
-	ws, _, err := Apply(NewWorkspace("test", ""), "import-tara", taraPayload(taraFixture(t)))
+	ws, _, err := Apply(NewWorkspace("test", ""), "import-tara", taraImport(t, taraFixture(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,5 +440,46 @@ func TestTaraExportRetainsEditedAssetMetadata(t *testing.T) {
 	delete(ws, "security_goals")
 	if len(taraReportTables(ws)) != 6 {
 		t.Fatal("hand-authored extended work products missing")
+	}
+}
+
+// Goals made in the app have no imported code; each decision's goal text names them by the code
+// RecordCodes gives them, as it always did, though the numbering is now built once per save.
+func TestTaraGoalTextNamesGoalsMadeInTheAppByTheirRecordCode(t *testing.T) {
+	ws := taraImport(t, taraFixture(t))
+	ws, _, e := Apply(NewWorkspace("synthetic", ""), "import-tara", ws)
+	if e != nil {
+		t.Fatal(e)
+	}
+	scenarios, decisions := dList(ws["scenarios"]), dList(ws["decisions"])
+	for i := 0; len(dList(ws["decisions"])) < 40; i++ {
+		s := Clone(dObj(scenarios[i%len(scenarios)]))
+		s["id"] = fmt.Sprintf("scenario-made-in-app-%d", i)
+		d := Clone(dObj(decisions[i%len(decisions)]))
+		d["scenario_id"] = s["id"]
+		ws["scenarios"] = append(dList(ws["scenarios"]), s)
+		ws["decisions"] = append(dList(ws["decisions"]), d)
+	}
+	for _, g := range dList(ws["security_goals"]) {
+		delete(dObj(g), "source_code")
+	}
+	if e = refreshTaraLinks(ws); e != nil {
+		t.Fatal(e)
+	}
+	linked := 0
+	for _, raw := range dList(ws["decisions"]) {
+		d := dObj(raw)
+		parts := []string{}
+		for _, id := range dList(d["goal_ids"]) {
+			g, _ := dFind(dList(ws["security_goals"]), id)
+			parts = append(parts, RecordCodes(ws)("goal", id)+" "+dStr(g["statement"]))
+			linked++
+		}
+		if len(parts) > 0 && d["goal"] != strings.Join(parts, "\n") {
+			t.Fatalf("goal text %q, want %q", d["goal"], strings.Join(parts, "\n"))
+		}
+	}
+	if linked < 40 || !strings.HasPrefix(dStr(dObj(dList(ws["decisions"])[0])["goal"]), dStr(dObj(EffectiveNumbering(dObj(ws["numbering"]))["prefixes"])["goal"])) {
+		t.Fatal("no in-app goal codes were checked", linked)
 	}
 }

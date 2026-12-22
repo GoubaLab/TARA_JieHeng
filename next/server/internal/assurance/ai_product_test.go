@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -101,8 +100,8 @@ func TestAIProviderVaultAdaptersAndScope(t *testing.T) {
 			t.Fatal(protocol, result, attempts, e)
 		}
 	}
-	if info, e := os.Stat(path + ".key"); e != nil || info.Mode().Perm() != 0600 {
-		t.Fatal("vault key mode", e)
+	if !privateNow(t, path+".key") {
+		t.Fatal("vault key is readable by other accounts")
 	}
 	p := providerFixture(server.URL, "openai_chat")
 	p["network_scope"] = "external"
@@ -484,5 +483,63 @@ func exerciseAIDraftThroughHumanReviewAndReport(t *testing.T, initial Object) {
 	html, err := Printable(ws, nil, nil)
 	if err != nil || !strings.Contains(string(html), "辅助分析追溯") {
 		t.Fatal("missing report provenance", err)
+	}
+}
+
+// A stored key is sent only to the address it was entered for. Editing the provider to another
+// scheme, host or port without entering a key again is refused; other edits keep the key.
+func TestAIProviderKeyNeverFollowsTheAddressToAnotherDestination(t *testing.T) {
+	repo, _ := repositoryTest(t)
+	ctx := context.Background()
+	saved, e := repo.saveProvider(ctx, "", -1, providerFixture("https://models.example.test/v1", "openai_chat"), "test")
+	if e != nil {
+		t.Fatal(e)
+	}
+	id := dStr(saved["id"])
+	save := func(baseURL string, edit func(Object)) (Object, error) {
+		current, e := repo.platformGet(ctx, "provider", id)
+		if e != nil {
+			t.Fatal(e)
+		}
+		p := providerFixture(baseURL, "openai_chat")
+		delete(p, "api_key")
+		if edit != nil {
+			edit(p)
+		}
+		return repo.saveProvider(ctx, id, int64(dInt(current["revision"])), p, "test")
+	}
+	storedKey := func() string {
+		stored, e := repo.platformGet(ctx, "provider", id)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if stored["secret_ciphertext"] == nil {
+			return ""
+		}
+		key, e := repo.decryptSecret(id, dStr(stored["secret_ciphertext"]))
+		if e != nil {
+			t.Fatal(e)
+		}
+		return key
+	}
+	for _, same := range []string{"https://models.example.test/v2", "https://MODELS.example.test:443/v1"} {
+		if _, e := save(same, nil); e != nil || storedKey() != "synthetic-secret-not-for-export" {
+			t.Fatalf("%s lost the key: %v", same, e)
+		}
+	}
+	before, _ := repo.platformGet(ctx, "provider", id)
+	for _, elsewhere := range []string{"https://other.example.test/v1", "https://models.example.test:8443/v1", "http://models.example.test/v1"} {
+		if _, e := save(elsewhere, nil); e == nil || !strings.Contains(e.Error(), "只发往原地址") {
+			t.Fatalf("%s kept the key: %v", elsewhere, e)
+		}
+		if after, _ := repo.platformGet(ctx, "provider", id); Digest(after) != Digest(before) {
+			t.Fatalf("a refused save changed the provider: %v", after)
+		}
+	}
+	if _, e := save("https://other.example.test/v1", func(p Object) { p["api_key"] = "second-synthetic-key" }); e != nil || storedKey() != "second-synthetic-key" {
+		t.Fatalf("new address with a new key: %v", e)
+	}
+	if out, e := save("https://third.example.test/v1", func(p Object) { p["clear_key"] = true }); e != nil || out["has_key"] != false || storedKey() != "" {
+		t.Fatalf("new address with the key cleared: %v %v", e, out)
 	}
 }

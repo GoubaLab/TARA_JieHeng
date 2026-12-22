@@ -515,7 +515,8 @@ func dValidateModel(model string, payload Object) (Object, error) {
 		}
 		effective := EffectiveMethod(result)
 		coefficient := effective["impact_aggregation"] == "coefficient_sum"
-		if coefficientTotal(effective).Sign() <= 0 {
+		// Only the coefficient methods read the coefficients; the others keep them unused.
+		if (coefficient || effective["impact_aggregation"] == "coefficient_bands") && coefficientTotal(effective).Sign() <= 0 {
 			return nil, dError("至少需要一个非零影响系数")
 		}
 		if coefficient {

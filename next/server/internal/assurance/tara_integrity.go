@@ -55,19 +55,34 @@ func taraRecordCode(record Object) string {
 	}
 	return dStr(record["id"])
 }
-func linkedGoalText(ws Object, ids []any) string {
+
+// linkedGoalText lists the goals ids names by code and statement. Goals made in the app take the
+// code codes gives them (see onceRecordCodes); imported goals keep their own.
+func linkedGoalText(ws Object, ids []any, codes func(string, any) string) string {
 	parts := []string{}
 	for _, id := range ids {
 		g, e := dFind(dList(ws["security_goals"]), id)
 		if e == nil {
 			code := dStr(g["source_code"])
 			if code == "" {
-				code = RecordCodes(ws)("goal", g["id"])
+				code = codes("goal", g["id"])
 			}
 			parts = append(parts, code+" "+dStr(g["statement"]))
 		}
 	}
 	return strings.Join(parts, "\n")
+}
+
+// onceRecordCodes is RecordCodes(ws), built the first time a code is asked for: building it
+// copies and numbers the whole workspace, so a pass over every decision builds it once at most.
+func onceRecordCodes(ws Object) func(string, any) string {
+	var codes func(string, any) string
+	return func(kind string, id any) string {
+		if codes == nil {
+			codes = RecordCodes(ws)
+		}
+		return codes(kind, id)
+	}
 }
 func linkedGoalsHash(ws Object, ids []any) string {
 	goals := []any{}
@@ -91,7 +106,7 @@ func goalDecisionStale(ws, decision Object) bool {
 		return decision["goal_hash"] != linkedGoalsHash(ws, ids)
 	}
 	// Earlier imported workspaces stored the approved goal text only.
-	return dStr(decision["goal"]) != linkedGoalText(ws, ids)
+	return dStr(decision["goal"]) != linkedGoalText(ws, ids, onceRecordCodes(ws))
 }
 func preserveGoalSnapshots(ws Object) {
 	for _, raw := range dList(ws["decisions"]) {

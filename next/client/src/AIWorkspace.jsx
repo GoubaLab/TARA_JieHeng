@@ -515,7 +515,7 @@ export default function AIWorkspace() {
           { owner, reviewed },
           ws.revision,
         );
-        await reload({ quiet: true });
+        await reload({ quiet: true, projectOnly: true });
         message.success("草案已采用，原项目已建立还原点");
       } else if (type === "retries") {
         out = await mutateResource(

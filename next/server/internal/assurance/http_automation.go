@@ -27,7 +27,7 @@ func (s *HTTPServer) adoptAutomation(w http.ResponseWriter, r *http.Request) err
 	if e != nil {
 		return e
 	}
-	p, e := platformPayload(w, r, map[string]dField{"plan_hash": ds(64, 64), "candidate_ids": dl(ds(1, 150), 1, 50, false), "owner": ds(1, 200), "reviewed": db(false, true)})
+	p, e := s.platformPayload(w, r, map[string]dField{"plan_hash": ds(64, 64), "candidate_ids": dl(ds(1, 150), 1, 50, false), "owner": ds(1, 200), "reviewed": db(false, true)})
 	if e != nil {
 		return e
 	}
@@ -125,7 +125,7 @@ func (s *HTTPServer) importKnowledgePack(w http.ResponseWriter, r *http.Request)
 	if e != nil {
 		return e
 	}
-	p, e := readPayload(w, r)
+	p, e := s.readPayload(w, r)
 	if e != nil {
 		return e
 	}

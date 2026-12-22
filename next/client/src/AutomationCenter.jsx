@@ -189,7 +189,7 @@ export default function AutomationCenter() {
   const detail = candidates.find((candidate) => candidate.id === detailID);
   const refresh = async () => {
     setError("");
-    await reload({ quiet: true });
+    await reload({ quiet: true, projectOnly: true });
     await plan.refresh();
   };
   const openAdoption = () => {
@@ -231,7 +231,7 @@ export default function AutomationCenter() {
       setSelected([]);
       setAdopting(false);
       attempt.current = null;
-      await reload({ quiet: true });
+      await reload({ quiet: true, projectOnly: true });
       await plan.refresh();
       message.success("分析草案已加入项目，评分与验证待完成");
     } catch (e) {
@@ -239,7 +239,7 @@ export default function AutomationCenter() {
       if (e.status === 409 || e.status === 412) {
         setAdopting(false);
         setSelected([]);
-        await reload({ quiet: true });
+        await reload({ quiet: true, projectOnly: true });
         await plan.refresh();
         message.warning("项目或分析计划已变化，请重新审阅候选后采用");
       }

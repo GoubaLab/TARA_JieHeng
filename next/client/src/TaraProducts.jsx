@@ -204,7 +204,7 @@ export function ProductEditor({ record, onClose }) {
   );
 }
 
-function OriginalSheets({ source }) {
+function OriginalSheets({ workspaceId, source }) {
   const [selected, setSelected] = useState(source.sheets[0]?.name);
   const sheet =
     source.sheets.find((s) => s.name === selected) || source.sheets[0];
@@ -255,11 +255,11 @@ function OriginalSheets({ source }) {
         ]}
       />
       {sheet.name === "数据流图与数据流" &&
-        source.images?.map((img, i) => (
+        source.images?.map((_, i) => (
           <Card key={i} title="源工作簿中的数据流图">
             <Image
               alt="源工作簿数据流图"
-              src={`data:${img.mime};base64,${img.content_base64}`}
+              src={`${apiRoot}/workspaces/${encodeURIComponent(workspaceId)}/tara-imports/${encodeURIComponent(source.id)}/images/${i}`}
             />
           </Card>
         ))}
@@ -731,7 +731,9 @@ export default function TaraProducts() {
                   {
                     key: "source",
                     label: `全部原表 (${source.sheets.length})`,
-                    children: <OriginalSheets source={source} />,
+                    children: (
+                      <OriginalSheets workspaceId={ws.id} source={source} />
+                    ),
                   },
                   {
                     key: "checks",

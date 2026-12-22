@@ -306,6 +306,7 @@ func refreshTaraLinks(ws Object) error {
 			}
 		}
 	}
+	codes := onceRecordCodes(ws)
 	for _, raw := range dList(ws["decisions"]) {
 		decision := dObj(raw)
 		for _, id := range dList(decision["goal_ids"]) {
@@ -314,7 +315,7 @@ func refreshTaraLinks(ws Object) error {
 			}
 		}
 		if len(dList(decision["goal_ids"])) > 0 {
-			decision["goal"] = linkedGoalText(ws, dList(decision["goal_ids"]))
+			decision["goal"] = linkedGoalText(ws, dList(decision["goal_ids"]), codes)
 		}
 	}
 	return nil

@@ -240,6 +240,10 @@ func (r *Repository) restoreCheckpoint(ctx context.Context, workspaceID, id, key
 	next := Clone(snapshot)
 	next["id"], next["revision"], next["updated_at"], next["method_confirmed"] = workspaceID, expected+1, Stamp(), false
 	next["baselines"] = ws["baselines"] // Frozen history is immutable and remains discoverable.
+	// A checkpoint made before the source split carries the workbook inline.
+	if e = detachTaraSource(ctx, tx, next); e != nil {
+		return nil, false, e
+	}
 	result := Object{"workspace_id": workspaceID, "revision": expected + 1, "checkpoint_id": id, "undo_checkpoint_id": undo["id"]}
 	if e = persistRecoveredWorkspace(ctx, tx, next, key, fp, "restore-checkpoint", Object{"checkpoint_id": id, "actor": actor, "reason": reason, "undo_checkpoint_id": undo["id"]}, result); e != nil {
 		return nil, false, e

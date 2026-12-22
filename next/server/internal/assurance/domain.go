@@ -380,6 +380,9 @@ func dUpsert(ws Object, collection string, value Object, prefix string) (string,
 	ws[collection] = values
 	return dStr(value["id"]), nil
 }
+
+// Apply returns original changed by action. For "import-tara" the payload is the import
+// ResolveTaraImport read, not the request.
 func Apply(original Object, action string, payload Object) (Object, string, error) {
 	if action == "configure-communication" {
 		return applyCommunicationSettings(original, payload)

@@ -71,6 +71,17 @@ func publicProvider(p Object) Object {
 	delete(o, "clear_key")
 	return o
 }
+
+// keyDestination is where a provider's stored key is sent: the scheme, host and port of its
+// (validated) address. A key never follows the provider to another destination.
+func keyDestination(baseURL string) string {
+	u, _ := url.Parse(baseURL)
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	return u.Scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
+}
 func providerSignature(p Object) string {
 	return Digest(Object{"id": p["id"], "base_url": p["base_url"], "protocol": p["protocol"], "model": dObj(p["models"])["embedding"], "path": p["embedding_path"]})
 }
@@ -87,7 +98,10 @@ func (r *Repository) saveProvider(ctx context.Context, id string, revision int64
 		if e != nil {
 			return nil, e
 		}
-		if !dBool(p["clear_key"]) {
+		if !dBool(p["clear_key"]) && old["secret_ciphertext"] != nil {
+			if dStr(p["api_key"]) == "" && keyDestination(dStr(old["base_url"])) != keyDestination(dStr(p["base_url"])) {
+				return nil, dError("服务地址的协议、主机或端口已改变，已保存的凭据只发往原地址：请在“替换凭据”中重新填写，或勾选“清除当前保存的凭据”后保存")
+			}
 			p["secret_ciphertext"] = old["secret_ciphertext"]
 		}
 	}

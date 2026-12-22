@@ -179,3 +179,28 @@ func TestDomainCoefficientDefaultHashCompatibility(t *testing.T) {
 		t.Fatal("real coefficient change did not invalidate decision")
 	}
 }
+
+// Coefficients only matter to the coefficient methods. The editor keeps them when another method
+// is chosen, so zeroed coefficients must not block saving a method that never reads them.
+func TestDomainZeroCoefficientsOnlyBlockMethodsThatUseThem(t *testing.T) {
+	zero := Object{"safety": 0, "financial": 0, "operational": 0, "privacy": 0}
+	for aggregation, accepted := range map[string]bool{"maximum": true, "weighted_mean": true, "coefficient_sum": false} {
+		m := EffectiveMethod(DefaultMethod)
+		m["impact_aggregation"], m["impact_coefficients"] = aggregation, zero
+		if aggregation == "coefficient_sum" {
+			m["risk_calculation"] = "product"
+		}
+		if _, err := ValidatePayload("adopt-method", m); (err == nil) != accepted {
+			t.Errorf("%s with zero coefficients: %v", aggregation, err)
+		}
+	}
+	ws, _, e := Apply(NewWorkspace("synthetic", ""), "import-tara", taraImport(t, taraFixture(t)))
+	if e != nil {
+		t.Fatal(e)
+	}
+	banded := Clone(dObj(ws["method"]))
+	banded["impact_coefficients"] = zero
+	if _, _, e = Apply(ws, "adopt-method", banded); e == nil || !strings.Contains(e.Error(), "非零影响系数") {
+		t.Errorf("coefficient_bands with zero coefficients: %v", e)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -72,9 +73,158 @@ func taraMethod() Object {
 	return Object{"name": "导入 TARA · SFOP 系数分档与攻击潜力矩阵", "rationale": "按来源工作簿的方法配置：SFOP 原始取值 0/10/100/1000，S、F 系数 1，O、P 系数 0.1；影响值按 20/100/1000 分档，任一单维严重时综合影响不低于重大。攻击潜力五因子求和后按 10/14/20 分档。风险直接查项目矩阵。此处保留来源方法，不表示已完成项目批准。", "impact_aggregation": "coefficient_bands", "impact_scale": []any{0, 10, 100, 1000}, "impact_coefficients": Object{"safety": 1, "financial": 1, "operational": 0.1, "privacy": 0.1}, "impact_thresholds": []any{20, 100, 1000}, "severe_impact_floor": 2, "attack_potential_thresholds": []any{10, 14, 20}, "risk_calculation": "matrix", "matrix": []any{[]any{1, 1, 2, 3}, []any{1, 2, 3, 4}, []any{2, 3, 4, 5}, []any{3, 4, 5, 5}}, "feasibility_levels": methodLevels("极低", "低", "中", "高")}
 }
 
+// TaraImportLimits bound what a workbook import reads. Repository.TaraImport holds the limits in
+// force; set it to change them. The request carrying the file is also bounded by
+// HTTPServer.MaxBodyBytes, which must fit FileBytes once base64-encoded (×4/3).
+type TaraImportLimits struct {
+	FileBytes     int    // the XLSX file
+	UnzippedBytes uint64 // all of its parts, expanded
+	Parts         int    // entries in the ZIP archive
+	Sheets        int
+	Rows          int // per sheet, up to the last row holding a value
+	Columns       int // per row, up to the last cell holding a value
+	CellBytes     int
+	// What loading the sheets into memory costs: the sum over every worksheet row of 1 plus its
+	// last column, empty but formatted cells included. excelize pads each row it loads out to
+	// its last cell, and reading formulas or merges loads the whole sheet, so a few kilobytes of
+	// XML naming far-away cells (XFD1048576) would otherwise cost gigabytes. The raw XML is
+	// measured against this before excelize loads any sheet.
+	LoadCells int
+	// One embedded PNG or JPEG picture, unpacked.
+	ImageBytes int
+}
+
+// DefaultTaraImportLimits are the limits documented in TARA_IMPORT.md.
+func DefaultTaraImportLimits() TaraImportLimits {
+	return TaraImportLimits{FileBytes: 1_400_000, UnzippedBytes: 30_000_000, Parts: 1000, Sheets: 40, Rows: 5000, Columns: 100, CellBytes: 40000, LoadCells: 400_000, ImageBytes: 4_000_000}
+}
+
+// worksheetLoadCost streams every worksheet part in the archive and returns what excelize would
+// allocate to load them, without building any of it. It stops counting once past budget.
+func worksheetLoadCost(archive *zip.Reader, budget int) (int, error) {
+	total := 0
+	for _, f := range archive.File {
+		if !strings.EqualFold(filepath.Ext(f.Name), ".xml") {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return 0, err
+		}
+		cost, err := sheetLoadCost(rc, budget-total)
+		rc.Close()
+		if err != nil {
+			return 0, err
+		}
+		if total += cost; total > budget {
+			break
+		}
+	}
+	return total, nil
+}
+
+// sheetLoadCost measures one part, 0 if it is not a worksheet. Rows and cells without an `r`
+// attribute follow the previous one, as in excelize.
+func sheetLoadCost(r io.Reader, budget int) (int, error) {
+	d := xml.NewDecoder(r)
+	cost, row, col, last, root := 0, 0, 0, 0, true
+	for cost <= budget {
+		tok, err := d.RawToken()
+		if err == io.EOF {
+			return cost, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if root {
+				if t.Name.Local != "worksheet" {
+					return 0, nil
+				}
+				root = false
+			}
+			switch t.Name.Local {
+			case "row":
+				if n, e := strconv.Atoi(xmlAttr(t, "r")); e == nil && n > 0 {
+					row = n
+				} else {
+					row++
+				}
+				col, last = 0, 0
+			case "c":
+				if c, _, e := excelize.CellNameToCoordinates(xmlAttr(t, "r")); e == nil {
+					col = c
+				} else {
+					col++
+				}
+				last = max(last, col)
+			}
+		case xml.EndElement:
+			if t.Name.Local == "row" {
+				cost += 1 + last
+			}
+		}
+	}
+	return cost, nil
+}
+
+func xmlAttr(e xml.StartElement, name string) string {
+	for _, a := range e.Attr {
+		if a.Name.Local == name {
+			return a.Value
+		}
+	}
+	return ""
+}
+
+// taraSheetRows reads a sheet's values one row at a time, failing as soon as a row breaks a
+// limit. Like excelize's GetRows: trailing empty cells and rows are dropped, empty rows in
+// between are kept as empty.
+func taraSheetRows(book *excelize.File, sheet string, limits TaraImportLimits) ([][]string, error) {
+	unreadable := dError("无法读取表页：" + sheet)
+	rows, err := book.Rows(sheet)
+	if err != nil {
+		return nil, unreadable
+	}
+	defer rows.Close()
+	out := [][]string{}
+	for n := 1; rows.Next(); n++ {
+		row, err := rows.Columns()
+		if err != nil {
+			return nil, unreadable
+		}
+		if len(row) == 0 {
+			continue
+		}
+		if n > limits.Rows {
+			return nil, dError("表页行数超出限制")
+		}
+		if len(row) > limits.Columns {
+			return nil, dError("表页列数超出限制")
+		}
+		for _, value := range row {
+			if len(value) > limits.CellBytes {
+				return nil, dError("单元格内容过长")
+			}
+		}
+		for len(out) < n-1 {
+			out = append(out, nil)
+		}
+		out = append(out, row)
+	}
+	if rows.Error() != nil {
+		return nil, unreadable
+	}
+	return out, nil
+}
+
+// ResolveTaraImport reads an import request (filename, content_base64, asset_links) into the
+// workspace it describes, which is what Apply's "import-tara" takes. Reading the workbook is the
+// slowest step of any change, so Repository.Change does it before its write transaction.
 // This adapter recognizes a documented column contract, not arbitrary prose.
 // Unsupported methods/headers fail closed; original bytes and all sheets survive.
-func buildTaraImport(payload Object) (Object, error) {
+func ResolveTaraImport(payload Object, limits TaraImportLimits) (Object, error) {
 	for key := range payload {
 		if key != "filename" && key != "content_base64" && key != "asset_links" {
 			return nil, dError("不允许额外字段：" + key)
@@ -85,8 +235,8 @@ func buildTaraImport(payload Object) (Object, error) {
 		return nil, dError("请选择 XLSX 文件，文件名不得含路径")
 	}
 	data, err := base64.StdEncoding.DecodeString(dStr(payload["content_base64"]))
-	if err != nil || len(data) == 0 || len(data) > 1_400_000 {
-		return nil, dError("文件无效或超过 1.4 MB 导入限制")
+	if err != nil || len(data) == 0 || len(data) > limits.FileBytes {
+		return nil, dError("文件无效或超过 " + strconv.FormatFloat(float64(limits.FileBytes)/1e6, 'f', -1, 64) + " MB 导入限制")
 	}
 	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
@@ -96,40 +246,36 @@ func buildTaraImport(payload Object) (Object, error) {
 	for _, f := range archive.File {
 		expanded += f.UncompressedSize64
 	}
-	if expanded > 30_000_000 || len(archive.File) > 1000 {
+	if expanded > limits.UnzippedBytes || len(archive.File) > limits.Parts {
 		return nil, dError("工作簿解压后超出导入限制")
 	}
-	book, err := excelize.OpenReader(bytes.NewReader(data), excelize.Options{UnzipSizeLimit: 30_000_000, UnzipXMLSizeLimit: 30_000_000})
+	if cost, err := worksheetLoadCost(archive, limits.LoadCells); err != nil {
+		return nil, dError("无法读取工作簿")
+	} else if cost > limits.LoadCells {
+		return nil, dError(fmt.Sprintf("工作簿的单元格区域过大（含已设置格式的空单元格），超过导入上限 %d 个", limits.LoadCells))
+	}
+	book, err := excelize.OpenReader(bytes.NewReader(data), excelize.Options{UnzipSizeLimit: int64(limits.UnzippedBytes), UnzipXMLSizeLimit: int64(limits.UnzippedBytes)})
 	if err != nil {
 		return nil, dError("无法读取工作簿")
 	}
 	defer book.Close()
-	if len(book.GetSheetList()) > 40 {
-		return nil, dError("工作簿最多支持 40 个表页")
+	if len(book.GetSheetList()) > limits.Sheets {
+		return nil, dError(fmt.Sprintf("工作簿最多支持 %d 个表页", limits.Sheets))
 	}
 	sheets := []any{}
 	byName := map[string][]taraRow{}
 	cellCount := 0
 	for _, sheet := range book.GetSheetList() {
-		rows, e := book.GetRows(sheet)
+		rows, e := taraSheetRows(book, sheet, limits)
 		if e != nil {
-			return nil, dError("无法读取表页：" + sheet)
-		}
-		if len(rows) > 5000 {
-			return nil, dError("表页行数超出限制")
+			return nil, e
 		}
 		snapshot := []any{}
 		formulas := []any{}
 		list := []taraRow{}
 		for i, row := range rows {
-			if len(row) > 100 {
-				return nil, dError("表页列数超出限制")
-			}
 			values := []any{}
 			for j, value := range row {
-				if len(value) > 40000 {
-					return nil, dError("单元格内容过长")
-				}
 				values = append(values, value)
 				if value != "" {
 					cellCount++
@@ -459,10 +605,10 @@ func buildTaraImport(payload Object) (Object, error) {
 			if e != nil {
 				return nil, e
 			}
-			b, e := io.ReadAll(io.LimitReader(rc, 4_000_001))
+			b, e := io.ReadAll(io.LimitReader(rc, int64(limits.ImageBytes)+1))
 			rc.Close()
-			if e != nil || len(b) > 4_000_000 {
-				return nil, dError("工作簿图像超出限制")
+			if e != nil || len(b) > limits.ImageBytes {
+				return nil, dError("工作簿中的图像无法读取或超过单张 " + strconv.FormatFloat(float64(limits.ImageBytes)/1e6, 'f', -1, 64) + " MB 限制")
 			}
 			mime := "image/jpeg"
 			if strings.HasSuffix(f.Name, ".png") {
@@ -483,13 +629,10 @@ func buildTaraImport(payload Object) (Object, error) {
 	return ws, nil
 }
 
-func applyTaraImport(ws, payload Object) error {
+// applyTaraImport puts an import ResolveTaraImport read into a blank workspace.
+func applyTaraImport(ws, incoming Object) error {
 	if len(dList(ws["damage_scenarios"])) > 0 || len(dList(ws["security_goals"])) > 0 || len(dList(ws["decisions"])) > 0 || ws["tara_import"] != nil || len(dList(ws["assets"])) > 0 || len(dList(ws["scenarios"])) > 0 || len(dList(ws["requirements"])) > 0 || len(dList(ws["evidence"])) > 0 || len(dList(ws["baselines"])) > 0 {
 		return dError("完整 TARA 导入需要空白项目，以免覆盖现有工作产品")
-	}
-	incoming, err := buildTaraImport(payload)
-	if err != nil {
-		return err
 	}
 	for _, raw := range dList(incoming["assets"]) {
 		for _, id := range dList(dObj(raw)["node_ids"]) {

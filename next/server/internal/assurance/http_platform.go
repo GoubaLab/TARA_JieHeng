@@ -52,7 +52,7 @@ func resourceCreation(r *http.Request, kind string, p Object) (string, string, e
 	return kind + "_" + Digest(Object{"key": key})[:20], Digest(p), nil
 }
 func (s *HTTPServer) saveProvider(w http.ResponseWriter, r *http.Request) error {
-	p, e := readPayload(w, r)
+	p, e := s.readPayload(w, r)
 	if e != nil {
 		return e
 	}
@@ -112,7 +112,7 @@ func (s *HTTPServer) exportProviders(w http.ResponseWriter, r *http.Request) err
 	return writeJSON(w, r, 200, Object{"schema": "jieheng.providers/1", "credentials_included": false, "providers": out})
 }
 func (s *HTTPServer) importProviders(w http.ResponseWriter, r *http.Request) error {
-	body, e := readPayload(w, r)
+	body, e := s.readPayload(w, r)
 	if e != nil {
 		return e
 	}
@@ -186,7 +186,7 @@ func (s *HTTPServer) discoverModels(w http.ResponseWriter, r *http.Request) erro
 	return writeJSON(w, r, 200, Object{"models": rows})
 }
 func (s *HTTPServer) testProvider(w http.ResponseWriter, r *http.Request) error {
-	body, e := readPayload(w, r)
+	body, e := s.readPayload(w, r)
 	if e != nil {
 		return e
 	}
@@ -244,7 +244,7 @@ func (s *HTTPServer) saveKnowledge(w http.ResponseWriter, r *http.Request) error
 	return s.savePlatformResource(w, r, "knowledge", "KnowledgeDocument")
 }
 func (s *HTTPServer) savePlatformResource(w http.ResponseWriter, r *http.Request, kind, model string) error {
-	body, e := readPayload(w, r)
+	body, e := s.readPayload(w, r)
 	if e != nil {
 		return e
 	}
@@ -357,7 +357,7 @@ func (s *HTTPServer) knowledgeDocument(w http.ResponseWriter, r *http.Request) e
 	return writeJSON(w, r, 200, publicResource(p))
 }
 func (s *HTTPServer) knowledgeSearch(w http.ResponseWriter, r *http.Request) error {
-	p, e := platformPayload(w, r, map[string]dField{"workspace_id": dsd("", 100), "query": ds(1, 4000), "document_ids": dl(ds(1, 100), 0, 100, false), "embedding_provider_id": dsd("", 100), "allow_external": db(false, true)})
+	p, e := s.platformPayload(w, r, map[string]dField{"workspace_id": dsd("", 100), "query": ds(1, 4000), "document_ids": dl(ds(1, 100), 0, 100, false), "embedding_provider_id": dsd("", 100), "allow_external": db(false, true)})
 	if e != nil {
 		return e
 	}
@@ -402,7 +402,7 @@ func (s *HTTPServer) checkpoint(w http.ResponseWriter, r *http.Request) error {
 	if e != nil {
 		return e
 	}
-	p, e := platformPayload(w, r, map[string]dField{"name": ds(1, 200)})
+	p, e := s.platformPayload(w, r, map[string]dField{"name": ds(1, 200)})
 	if e != nil {
 		return e
 	}
@@ -425,7 +425,7 @@ func (s *HTTPServer) restoreCheckpoint(w http.ResponseWriter, r *http.Request) e
 	if e != nil {
 		return e
 	}
-	p, e := platformPayload(w, r, map[string]dField{"checkpoint_id": ds(1, 100), "reason": ds(1, 2000)})
+	p, e := s.platformPayload(w, r, map[string]dField{"checkpoint_id": ds(1, 100), "reason": ds(1, 2000)})
 	if e != nil {
 		return e
 	}
@@ -459,7 +459,7 @@ func (s *HTTPServer) createAITask(w http.ResponseWriter, r *http.Request) error 
 	if e != nil {
 		return e
 	}
-	p, e := readPayload(w, r)
+	p, e := s.readPayload(w, r)
 	if e != nil {
 		return e
 	}
@@ -486,7 +486,7 @@ func (s *HTTPServer) adoptAITask(w http.ResponseWriter, r *http.Request) error {
 	if e != nil {
 		return e
 	}
-	p, e := platformPayload(w, r, map[string]dField{"owner": ds(1, 200), "reviewed": db(false, true)})
+	p, e := s.platformPayload(w, r, map[string]dField{"owner": ds(1, 200), "reviewed": db(false, true)})
 	if e != nil {
 		return e
 	}
@@ -516,7 +516,7 @@ func (s *HTTPServer) retryAITask(w http.ResponseWriter, r *http.Request) error {
 	if job["status"] == "running" || job["status"] == "queued" {
 		return dError("任务仍在执行，可先取消")
 	}
-	p, e := platformPayload(w, r, map[string]dField{"instructions": dsd("", 12000)})
+	p, e := s.platformPayload(w, r, map[string]dField{"instructions": dsd("", 12000)})
 	if e != nil {
 		return e
 	}
@@ -553,8 +553,8 @@ func creationFingerprint(ctx context.Context) string {
 
 var _ = strings.TrimSpace
 
-func platformPayload(w http.ResponseWriter, r *http.Request, schema map[string]dField) (Object, error) {
-	raw, e := readPayload(w, r)
+func (s *HTTPServer) platformPayload(w http.ResponseWriter, r *http.Request, schema map[string]dField) (Object, error) {
+	raw, e := s.readPayload(w, r)
 	if e != nil {
 		return nil, e
 	}

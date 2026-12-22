@@ -10,6 +10,7 @@
   --workbench-blue: #1677ff;
   --workbench-border: #e5e8ee;
   --workbench-muted: #687281;
+  --app-header-height: 64px;
 }
 
 * {
@@ -41,7 +42,7 @@ a:focus-visible {
   min-height: 100vh;
 }
 .app-header {
-  height: 64px;
+  height: var(--app-header-height);
   padding: 0 28px;
   display: flex;
   align-items: center;
@@ -97,9 +98,9 @@ a:focus-visible {
 }
 .app-sider {
   position: sticky;
-  top: 64px;
+  top: var(--app-header-height);
   align-self: flex-start;
-  height: calc(100vh - 64px);
+  height: calc(100vh - var(--app-header-height));
   border-right: 1px solid var(--workbench-border);
   background: #fff;
 }
@@ -630,27 +631,36 @@ a:focus-visible {
 .canvas-card {
   overflow: hidden;
 }
+/* The editor fills the window below the sticky header; only the canvas stretches. */
 .dfd-root {
+  --dfd-canvas-min-height: 360px;
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - var(--app-header-height));
+  min-height: min-content;
+  scroll-margin-top: var(--app-header-height);
   color: #1f2329;
   font-size: 13px;
 }
 .dfd-root .toolbar {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 7px;
+  align-items: flex-start;
+  gap: 16px;
   padding: 12px 16px;
   border-bottom: 1px solid var(--workbench-border);
   background: #fff;
 }
-.dfd-root .toolbar .separator {
-  width: 1px;
-  height: 20px;
-  background: #e5e8ee;
-  margin: 0 3px;
-}
-.dfd-root .spacer {
+.dfd-root .toolbar-tools {
+  display: flex;
   flex: 1;
+  flex-wrap: wrap;
+  gap: 7px 16px;
+}
+.dfd-root .toolbar-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
 }
 .dfd-root .btn {
   display: inline-flex;
@@ -703,12 +713,13 @@ a:focus-visible {
 .dfd-root .canvas-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 250px;
-  min-height: 500px;
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1;
+  min-height: var(--dfd-canvas-min-height);
 }
 .dfd-root .canvas-stage {
   position: relative;
   min-width: 0;
-  min-height: 500px;
   overflow: hidden;
   background: #fff;
   overscroll-behavior: contain;
@@ -716,7 +727,7 @@ a:focus-visible {
 .dfd-root .canvas-stage svg {
   display: block;
   width: 100%;
-  height: 540px;
+  height: 100%;
   touch-action: none;
   user-select: none;
   overscroll-behavior: contain;
@@ -729,7 +740,6 @@ a:focus-visible {
   outline-offset: -3px;
 }
 .dfd-root .canvas-inspector {
-  max-height: 540px;
   overflow-y: auto;
   border-left: 1px solid var(--workbench-border);
   padding: 20px 18px;
@@ -910,12 +920,6 @@ a:focus-visible {
   .workspace-toolbar {
     padding-inline: 36px;
   }
-  .dfd-root .canvas-stage svg {
-    height: 610px;
-  }
-  .dfd-root .canvas-inspector {
-    max-height: 610px;
-  }
 }
 @media (max-width: 1360px) {
   .workflow-strip {
@@ -978,6 +982,10 @@ a:focus-visible {
   }
   .category-item {
     gap: 12px;
+  }
+  /* Stacked canvas and inspector: the page scrolls, except in focus mode. */
+  .dfd-root:not(.canvas-focused) {
+    height: auto;
   }
   .dfd-root .canvas-layout {
     grid-template-columns: 1fr;
@@ -1043,14 +1051,12 @@ a:focus-visible {
   }
 }
 @media (max-width: 620px) {
+  :root {
+    --app-header-height: 56px;
+  }
   .app-header {
-    height: 56px;
     padding-inline: 16px;
     gap: 12px;
-  }
-  .app-sider {
-    top: 56px;
-    height: calc(100vh - 56px);
   }
   .product-logo {
     gap: 8px;
@@ -1151,12 +1157,19 @@ a:focus-visible {
     gap: 12px 18px;
     padding: 12px;
   }
+  /* Too narrow to pin Save beside the tools: one flow, Save last. */
   .dfd-root .toolbar {
+    flex-wrap: wrap;
+    align-items: center;
     padding: 10px;
     gap: 6px;
   }
-  .dfd-root .toolbar .separator {
-    display: none;
+  .dfd-root .toolbar-tools,
+  .dfd-root .toolbar-group {
+    display: contents;
+  }
+  .dfd-root .toolbar [data-dfd="save"] {
+    margin-left: auto;
   }
   .dfd-root .btn {
     min-height: 32px;
@@ -1355,7 +1368,6 @@ a:focus-visible {
 
 .dfd-root.canvas-focused .canvas-layout { grid-template-columns: minmax(0, 1fr); }
 .dfd-root.canvas-focused .canvas-inspector { display: none; }
-.dfd-root.canvas-focused .canvas-stage { min-height: 780px; }
-.dfd-root.canvas-focused .canvas-stage svg { height: 780px; }
+.dfd-root.canvas-focused .canvas-stage svg { height: 100%; }
 
 .login-screen{min-height:100vh;display:grid;place-items:center;background:#f5f7fa;padding:24px}.login-card{width:min(440px,100%)}.ai-diagram-preview{display:block;width:100%;min-height:220px;max-height:680px;object-fit:contain;border:1px solid #e5e9f0;background:white}.ai-source{border-bottom:1px solid #edf0f3;padding:8px 0}.ai-source:last-child{border-bottom:0}

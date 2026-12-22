@@ -88,8 +88,12 @@ func run() error {
 		if e != nil {
 			return e
 		}
-		if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-			return fmt.Errorf("初始口令文件须为普通文件且权限为 0600")
+		private, e := assurance.IsPrivateFile(*passwordFile, info)
+		if e != nil {
+			return e
+		}
+		if !private {
+			return fmt.Errorf("初始口令文件须为仅当前用户可读写（权限 0600）的普通文件；%s", assurance.PrivateFileHint(*passwordFile))
 		}
 		b, e := os.ReadFile(*passwordFile)
 		if e != nil {

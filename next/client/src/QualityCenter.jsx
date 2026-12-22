@@ -72,7 +72,7 @@ export default function QualityCenter() {
         ws.revision,
       );
       setRestoring(null);
-      await reload({ quiet: true });
+      await reload({ quiet: true, projectOnly: true });
       quality.refresh();
       checkpoints.refresh();
       message.success("已还原为新的项目修订；评估方法需要重新确认");

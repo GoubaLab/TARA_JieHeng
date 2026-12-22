@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -34,6 +34,8 @@ type Repository struct {
 	db       *sql.DB
 	vault    cipher.AEAD
 	dataPath string
+	// TaraImport bounds workbook imports; NewRepository sets DefaultTaraImportLimits.
+	TaraImport TaraImportLimits
 }
 
 func NewRepository(path string) (*Repository, error) {
@@ -48,26 +50,20 @@ func NewRepository(path string) (*Repository, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err = os.MkdirAll(filepath.Dir(abs), 0700); err != nil {
+		if err = mkdirAllPrivate(filepath.Dir(abs)); err != nil {
 			return nil, err
 		}
-		f, err := os.OpenFile(abs, os.O_CREATE|os.O_RDWR, 0600)
-		if err != nil {
+		if f, err := createPrivateFile(abs); err == nil {
+			if err = f.Close(); err != nil {
+				return nil, err
+			}
+		} else if !errors.Is(err, fs.ErrExist) {
 			return nil, err
 		}
-		if err = f.Chmod(0600); err != nil {
-			f.Close()
+		if err = restrictFile(abs); err != nil {
 			return nil, err
 		}
-		if err = f.Close(); err != nil {
-			return nil, err
-		}
-		u := url.URL{Scheme: "file", Path: abs}
-		q := u.Query()
-		q.Set("_txlock", "immediate")
-		q.Set("_busy_timeout", "5000")
-		u.RawQuery = q.Encode()
-		dsn = u.String()
+		dsn = sqliteFileURI(abs, url.Values{"_txlock": {"immediate"}, "_busy_timeout": {"5000"}})
 	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -83,17 +79,50 @@ func NewRepository(path string) (*Repository, error) {
  fingerprint TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(workspace_id,request_id));
  CREATE TABLE IF NOT EXISTS baselines (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, body TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS creation_receipts (request_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL,
- workspace_id TEXT NOT NULL, body TEXT NOT NULL);`
+ workspace_id TEXT NOT NULL, body TEXT NOT NULL);` + taraSourceSchema
 	if _, err = db.Exec(schema); err != nil {
 		db.Close()
 		return nil, err
 	}
-	r := &Repository{db: db}
+	r := &Repository{db: db, TaraImport: DefaultTaraImportLimits()}
 	if err = r.initPlatform(path); err != nil {
 		db.Close()
 		return nil, err
 	}
+	if err = r.upgrade(context.Background()); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return r, nil
+}
+
+// Upgrades rewrite data that earlier versions stored: Upgrades[i] takes a database from
+// user_version i to i+1, and NewRepository applies the ones a database lacks in one transaction.
+// Append to it; never reorder or remove.
+var Upgrades = []func(context.Context, *sql.Tx) error{detachStoredTaraSources}
+
+func (r *Repository) upgrade(ctx context.Context) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var version int
+	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version >= len(Upgrades) {
+		return nil
+	}
+	for ; version < len(Upgrades); version++ {
+		if err = Upgrades[version](ctx, tx); err != nil {
+			return fmt.Errorf("数据库升级到第 %d 版失败：%w", version+1, err)
+		}
+	}
+	if _, err = tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", version)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 func (r *Repository) Close() error { return r.db.Close() }
 func repoNumber(v any) (int64, error) {
@@ -258,6 +287,15 @@ func (r *Repository) Change(ctx context.Context, key string, expected int64, req
 		return nil, false, &ValidationError{Detail: "修订号不能为负数"}
 	}
 	fp := Digest(Object{"action": action, "payload": payload})
+	effective := payload
+	if action == "import-tara" {
+		// Read the workbook before the write transaction, which holds the database's only
+		// connection: every other request would wait for the parse.
+		var err error
+		if effective, err = ResolveTaraImport(payload, r.TaraImport); err != nil {
+			return nil, false, err
+		}
+	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, false, err
@@ -320,7 +358,7 @@ func (r *Repository) Change(ctx context.Context, key string, expected int64, req
 			}
 		}
 	}
-	effective := Clone(payload)
+	effective = Clone(effective)
 	if prepare != nil {
 		effective, err = prepare(action, effective, Clone(ws))
 		if err != nil {
@@ -331,6 +369,11 @@ func (r *Repository) Change(ctx context.Context, key string, expected int64, req
 	next, entityID, err := Apply(ws, action, effective)
 	if err != nil {
 		return nil, false, err
+	}
+	if action == "import-tara" {
+		if err = detachTaraSource(ctx, tx, next); err != nil {
+			return nil, false, err
+		}
 	}
 	body, err := repoBody(next)
 	if err != nil {

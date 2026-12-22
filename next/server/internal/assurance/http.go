@@ -20,7 +20,8 @@ import (
 	"unicode/utf8"
 )
 
-const maxHTTPBody int64 = 2_000_000
+// DefaultMaxBodyBytes is HTTPServer.MaxBodyBytes as NewHTTPHandler sets it.
+const DefaultMaxBodyBytes int64 = 2_000_000
 const apiPrefix = "/api/v1"
 
 var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}$`)
@@ -44,6 +45,16 @@ type HTTPServer struct {
 	static     http.Handler
 	ai         *AIService
 	auth       *EnterpriseAuth
+	// MaxBodyBytes bounds every JSON request body. A workbook import travels base64-encoded in
+	// one, so it must hold Repository.TaraImport.FileBytes × 4/3.
+	MaxBodyBytes int64
+	// Login throttles enterprise sign-in and sets how long its sessions last; local mode has no
+	// sign-in and ignores it.
+	Login LoginPolicy
+	// ImmutableAssets is the URL prefix of built files whose names change with their content
+	// (Vite's assetsDir). Browsers keep them for a year instead of fetching and compiling the
+	// bundle on every visit; every other response is no-store.
+	ImmutableAssets string
 }
 type endpoint func(http.ResponseWriter, *http.Request) error
 
@@ -51,7 +62,7 @@ func NewHTTPHandler(repo *Repository, catalog *Catalog, root string, logger *log
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
 	}
-	s := &HTTPServer{repository: repo, catalog: catalog, root: root, logger: logger, mux: http.NewServeMux(), static: http.FileServer(http.Dir(filepath.Join(root, "next", "web"))), ai: NewAIService(repo, catalog)}
+	s := &HTTPServer{repository: repo, catalog: catalog, root: root, logger: logger, mux: http.NewServeMux(), static: http.FileServer(http.Dir(filepath.Join(root, "next", "web"))), ai: NewAIService(repo, catalog), MaxBodyBytes: DefaultMaxBodyBytes, Login: DefaultLoginPolicy(), ImmutableAssets: "/assets/"}
 	s.routes()
 	return s
 }
@@ -85,6 +96,7 @@ func (s *HTTPServer) routes() {
 	s.route("POST "+apiPrefix+"/workspaces/{workspace_id}/tara-import-previews", s.taraPreview)
 	s.route("GET "+apiPrefix+"/workspaces/{workspace_id}/tara-imports/{resource_id}", s.taraImportResource)
 	s.route("GET "+apiPrefix+"/workspaces/{workspace_id}/tara-imports/{resource_id}/source", s.taraSource)
+	s.route("GET "+apiPrefix+"/workspaces/{workspace_id}/tara-imports/{resource_id}/images/{n}", s.taraImage)
 	for _, v := range []struct{ path, field string }{{"numbering", "numbering"}, {"item", "item"}, {"architecture", "architecture"}, {"assessment-method", "method"}, {"regulation-references", "regulation_refs"}} {
 		s.route("GET "+apiPrefix+"/workspaces/{workspace_id}/"+v.path, s.singleton(v.field))
 	}
@@ -207,7 +219,11 @@ func (s *HTTPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path != "/" {
 		path := filepath.Join(s.root, "next", "web", strings.TrimPrefix(filepath.Clean(r.URL.Path), "/"))
-		if _, e := os.Stat(path); e != nil {
+		_, e := os.Stat(path)
+		if e == nil && strings.HasPrefix(r.URL.Path, s.ImmutableAssets) {
+			sw.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+		}
+		if e != nil {
 			if strings.Contains(filepath.Base(path), ".") {
 				s.writeError(sw, r, ErrNotFound)
 				return
@@ -282,6 +298,8 @@ func (s *HTTPServer) writeError(w http.ResponseWriter, r *http.Request, e error)
 		status, title, detail = 408, "请求已取消", "请求已取消"
 	case errors.Is(e, context.DeadlineExceeded):
 		status, title, detail = 503, "服务暂时繁忙", "请求处理超时，请稍后重试"
+	case errors.Is(e, ErrReferenceDataUnavailable):
+		status, title, detail = 503, "参考目录未配置", e.Error()
 	}
 	data, _ := json.Marshal(Object{"type": fmt.Sprintf("urn:jieheng:problem:%d", status), "title": title, "status": status, "detail": detail, "instance": r.URL.Path, "request_id": r.Context().Value(requestIDKey{})})
 	w.Header().Set("Content-Type", "application/problem+json")
@@ -347,7 +365,7 @@ func queryText(q url.Values) (string, error) {
 	}
 	return v, nil
 }
-func readPayload(w http.ResponseWriter, r *http.Request) (Object, error) {
+func (s *HTTPServer) readPayload(w http.ResponseWriter, r *http.Request) (Object, error) {
 	media, params, e := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if e != nil || media != "application/json" {
 		return nil, fail(415, "内容类型不支持", "写入必须使用 application/json")
@@ -358,14 +376,15 @@ func readPayload(w http.ResponseWriter, r *http.Request) (Object, error) {
 	if ce := r.Header.Get("Content-Encoding"); ce != "" && ce != "identity" {
 		return nil, fail(415, "内容编码不支持", "不接受压缩请求体")
 	}
-	if r.ContentLength > maxHTTPBody {
-		return nil, fail(413, "内容过大", "单次保存限制为 2 MB")
+	tooLarge := fail(413, "内容过大", "单次保存限制为 "+strconv.FormatFloat(float64(s.MaxBodyBytes)/1e6, 'f', -1, 64)+" MB")
+	if r.ContentLength > s.MaxBodyBytes {
+		return nil, tooLarge
 	}
-	raw, e := io.ReadAll(http.MaxBytesReader(w, r.Body, maxHTTPBody))
+	raw, e := io.ReadAll(http.MaxBytesReader(w, r.Body, s.MaxBodyBytes))
 	if e != nil {
 		var m *http.MaxBytesError
 		if errors.As(e, &m) {
-			return nil, fail(413, "内容过大", "单次保存限制为 2 MB")
+			return nil, tooLarge
 		}
 		return nil, fail(400, "请求体无效", "无法读取 JSON 请求体")
 	}

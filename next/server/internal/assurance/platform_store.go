@@ -44,8 +44,12 @@ func (r *Repository) initPlatform(path string) error {
 		file := abs + ".key"
 		info, e := os.Lstat(file)
 		if e == nil {
-			if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-				return fmt.Errorf("模型密钥文件必须为普通文件且仅当前用户可读写：%s", file)
+			private, e := IsPrivateFile(file, info)
+			if e != nil {
+				return e
+			}
+			if !private {
+				return fmt.Errorf("模型密钥文件必须为普通文件且仅当前用户可读写：%s；%s", file, PrivateFileHint(file))
 			}
 			key, e = os.ReadFile(file)
 			if e != nil {
@@ -63,20 +67,8 @@ func (r *Repository) initPlatform(path string) error {
 			if _, e = rand.Read(key); e != nil {
 				return e
 			}
-			f, e := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-			if e != nil {
+			if e = writePrivateFile(file, key); e != nil {
 				return e
-			}
-			_, e = f.Write(key)
-			if e == nil {
-				e = f.Sync()
-			}
-			closeErr := f.Close()
-			if e != nil {
-				return e
-			}
-			if closeErr != nil {
-				return closeErr
 			}
 		} else {
 			return e

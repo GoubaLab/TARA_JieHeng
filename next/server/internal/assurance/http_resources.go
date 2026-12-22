@@ -72,7 +72,7 @@ func (s *HTTPServer) createWorkspace(w http.ResponseWriter, r *http.Request) err
 	if len(r.Header.Values("If-Match")) > 0 {
 		return fail(400, "创建不接受版本前提", "创建项目不使用 If-Match")
 	}
-	p, e := readPayload(w, r)
+	p, e := s.readPayload(w, r)
 	if e != nil {
 		return e
 	}
@@ -237,7 +237,7 @@ func (s *HTTPServer) mutate(action, idField string, createID bool) endpoint {
 		}
 		payload := Object{}
 		if r.Method != "DELETE" || r.ContentLength != 0 {
-			if payload, e = readPayload(w, r); e != nil {
+			if payload, e = s.readPayload(w, r); e != nil {
 				return e
 			}
 		}

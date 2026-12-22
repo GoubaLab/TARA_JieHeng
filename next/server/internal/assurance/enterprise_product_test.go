@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func enterpriseCall(h http.Handler, method, path, body string, cookie *http.Cookie, headers map[string]string) *httptest.ResponseRecorder {
@@ -183,5 +185,51 @@ func TestIndependentBackupRestoreAndKey(t *testing.T) {
 	f.Close()
 	if e = VerifyBackup(ctx, backup); e == nil {
 		t.Fatal("tampered backup accepted")
+	}
+}
+
+// Attempts are counted before the password is checked, so guesses sent together get no more
+// tries than guesses sent one after another. The limits are the server's Login policy.
+func TestEnterpriseLoginLimitHoldsForConcurrentGuesses(t *testing.T) {
+	h, repo, _ := httpTestServer(t)
+	s := h.(*HTTPServer)
+	defer s.Close()
+	if e := repo.BootstrapAdmin(context.Background(), "administrator", "Synthetic-Password-123"); e != nil {
+		t.Fatal(e)
+	}
+	s.auth = &EnterpriseAuth{origin: "https://tara.example.internal"}
+	s.Login = LoginPolicy{Attempts: 3, Lockout: 20 * time.Minute, Session: 2 * time.Hour}
+	codes := make(chan int, 12)
+	var wg sync.WaitGroup
+	for range cap(codes) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes <- enterpriseCall(h, "POST", "/auth/sessions", `{"username":"administrator","password":"wrong-password"}`, nil, nil).Code
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	count := map[int]int{}
+	for code := range codes {
+		count[code]++
+	}
+	if count[401] != 3 || count[429] != 9 {
+		t.Fatal("concurrent guesses", count)
+	}
+	right := `{"username":"administrator","password":"Synthetic-Password-123"}`
+	if w := enterpriseCall(h, "POST", "/auth/sessions", right, nil, nil); w.Code != 429 || !strings.Contains(w.Body.String(), "请 20 分钟后再试") {
+		t.Fatal("locked account signed in", w.Code, w.Body.String())
+	}
+	if _, e := repo.db.Exec("UPDATE enterprise_login_limits SET until_at=?", time.Now().UTC().Add(-time.Second).Format(time.RFC3339)); e != nil {
+		t.Fatal(e)
+	}
+	w := enterpriseCall(h, "POST", "/auth/sessions", right, nil, nil)
+	if w.Code != 200 || len(w.Result().Cookies()) != 1 || w.Result().Cookies()[0].MaxAge != 7200 {
+		t.Fatal("sign-in after the lockout", w.Code, w.Result().Cookies())
+	}
+	var left int
+	if e := repo.db.QueryRow("SELECT COUNT(*) FROM enterprise_login_limits").Scan(&left); e != nil || left != 0 {
+		t.Fatal("a successful sign-in kept the count", left, e)
 	}
 }

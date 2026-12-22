@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +28,23 @@ var dummyLoginHash = func() []byte {
 }()
 
 type EnterpriseAuth struct{ origin string }
+
+// LoginPolicy is HTTPServer.Login.
+type LoginPolicy struct {
+	// Attempts is how many sign-ins one account name gets while its lockout runs. Attempts whose
+	// password is still being checked count, so concurrent guesses cannot pass the limit.
+	Attempts int
+	// Lockout runs from an account name's last counted attempt; a successful sign-in ends it.
+	Lockout time.Duration
+	// Session is how long a signed-in session lasts.
+	Session time.Duration
+}
+
+// DefaultLoginPolicy is HTTPServer.Login as NewHTTPHandler sets it.
+func DefaultLoginPolicy() LoginPolicy {
+	return LoginPolicy{Attempts: 5, Lockout: 15 * time.Minute, Session: 8 * time.Hour}
+}
+
 type principalContextKey struct{}
 
 func principal(r *http.Request) Object {
@@ -251,7 +269,7 @@ func (s *HTTPServer) login(w http.ResponseWriter, r *http.Request) error {
 	if s.auth == nil {
 		return fail(409, "本地模式无需登录", "企业账号仅在企业部署模式启用")
 	}
-	p, e := readPayload(w, r)
+	p, e := s.readPayload(w, r)
 	if e != nil {
 		return e
 	}
@@ -260,11 +278,19 @@ func (s *HTTPServer) login(w http.ResponseWriter, r *http.Request) error {
 		return fail(401, "登录失败", "账号或口令不正确")
 	}
 	limitKey := Digest(Object{"username": strings.ToLower(username)})
-	var failures int
-	var until string
-	s.repository.db.QueryRowContext(r.Context(), "SELECT failures,until_at FROM enterprise_login_limits WHERE key=?", limitKey).Scan(&failures, &until)
-	if until > Stamp() && failures >= 5 {
-		return fail(429, "登录尝试过多", "请 15 分钟后再试，或联系管理员")
+	now := time.Now().UTC()
+	// Count this attempt before the password is checked, in one statement. An attempt past the
+	// limit is refused and does not extend the lockout.
+	var attempt int
+	if e = s.repository.db.QueryRowContext(r.Context(), `INSERT INTO enterprise_login_limits(key,failures,until_at) VALUES(?,1,?)
+		ON CONFLICT(key) DO UPDATE SET
+			failures=CASE WHEN until_at<=? THEN 1 ELSE failures+1 END,
+			until_at=CASE WHEN until_at<=? OR failures<? THEN excluded.until_at ELSE until_at END
+		RETURNING failures`, limitKey, now.Add(s.Login.Lockout).Format(time.RFC3339), now.Format(time.RFC3339), now.Format(time.RFC3339), s.Login.Attempts).Scan(&attempt); e != nil {
+		return e
+	}
+	if attempt > s.Login.Attempts {
+		return fail(429, "登录尝试过多", "请 "+strconv.FormatFloat(s.Login.Lockout.Minutes(), 'f', -1, 64)+" 分钟后再试，或联系管理员")
 	}
 	var raw, hash string
 	e = s.repository.db.QueryRowContext(r.Context(), "SELECT body,password_hash FROM enterprise_users WHERE username=?", username).Scan(&raw, &hash)
@@ -275,10 +301,6 @@ func (s *HTTPServer) login(w http.ResponseWriter, r *http.Request) error {
 	}
 	passwordErr := bcrypt.CompareHashAndPassword(loginHash, []byte(password))
 	if e != nil || !dBool(user["enabled"]) || passwordErr != nil {
-		if until <= Stamp() {
-			failures = 0
-		}
-		s.repository.db.ExecContext(r.Context(), "INSERT INTO enterprise_login_limits(key,failures,until_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET failures=excluded.failures,until_at=excluded.until_at", limitKey, failures+1, time.Now().UTC().Add(15*time.Minute).Format(time.RFC3339))
 		return fail(401, "登录失败", "账号或口令不正确")
 	}
 	b := make([]byte, 32)
@@ -287,7 +309,7 @@ func (s *HTTPServer) login(w http.ResponseWriter, r *http.Request) error {
 	}
 	token := base64.RawURLEncoding.EncodeToString(b)
 	sum := sha256.Sum256([]byte(token))
-	expires := time.Now().UTC().Add(8 * time.Hour)
+	expires := now.Add(s.Login.Session)
 	tx, e := s.repository.db.BeginTx(r.Context(), nil)
 	if e != nil {
 		return e
@@ -296,7 +318,9 @@ func (s *HTTPServer) login(w http.ResponseWriter, r *http.Request) error {
 	if _, e = tx.ExecContext(r.Context(), "INSERT INTO enterprise_sessions(token_hash,user_id,expires_at) VALUES(?,?,?)", hex.EncodeToString(sum[:]), user["id"], expires.Format(time.RFC3339)); e != nil {
 		return e
 	}
-	tx.ExecContext(r.Context(), "DELETE FROM enterprise_login_limits WHERE key=? OR until_at<?", limitKey, Stamp())
+	if _, e = tx.ExecContext(r.Context(), "DELETE FROM enterprise_login_limits WHERE key=? OR until_at<?", limitKey, now.Format(time.RFC3339)); e != nil {
+		return e
+	}
 	tx.ExecContext(r.Context(), "DELETE FROM enterprise_sessions WHERE expires_at<?", Stamp())
 	if e = platformEvent(r.Context(), tx, dStr(user["id"]), "login", dStr(user["id"]), Object{}); e != nil {
 		return e
@@ -304,7 +328,7 @@ func (s *HTTPServer) login(w http.ResponseWriter, r *http.Request) error {
 	if e = tx.Commit(); e != nil {
 		return e
 	}
-	http.SetCookie(w, &http.Cookie{Name: "jieheng_session", Value: token, Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode, Expires: expires, MaxAge: 8 * 3600})
+	http.SetCookie(w, &http.Cookie{Name: "jieheng_session", Value: token, Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode, Expires: expires, MaxAge: int(s.Login.Session.Seconds())})
 	return writeJSON(w, r, 200, Object{"mode": "enterprise", "user": user})
 }
 func (s *HTTPServer) logout(w http.ResponseWriter, r *http.Request) error {
@@ -341,7 +365,7 @@ func (s *HTTPServer) saveUser(w http.ResponseWriter, r *http.Request) error {
 	if s.auth == nil {
 		return fail(409, "请使用企业部署模式", "本地模式不维护企业账户")
 	}
-	p, e := readPayload(w, r)
+	p, e := s.readPayload(w, r)
 	if e != nil {
 		return e
 	}
@@ -452,7 +476,7 @@ func (s *HTTPServer) saveMember(w http.ResponseWriter, r *http.Request) error {
 	if s.auth == nil {
 		return fail(409, "请使用企业部署模式", "本地模式没有项目成员")
 	}
-	p, e := readPayload(w, r)
+	p, e := s.readPayload(w, r)
 	if e != nil {
 		return e
 	}

@@ -31,7 +31,7 @@ func BackupDatabase(ctx context.Context, source, destination string) error {
 	if err != nil {
 		return err
 	}
-	if err = os.Mkdir(destination, 0700); err != nil {
+	if err = mkdirPrivate(destination); err != nil {
 		return fmt.Errorf("备份目录必须为尚不存在的新目录: %w", err)
 	}
 	success := false
@@ -49,10 +49,10 @@ func BackupDatabase(ctx context.Context, source, destination string) error {
 	if _, err = db.ExecContext(ctx, "VACUUM INTO ?", target); err != nil {
 		return err
 	}
-	if err = os.Chmod(target, 0600); err != nil {
+	if err = restrictFile(target); err != nil {
 		return err
 	}
-	if err = os.WriteFile(target+".key", key, 0600); err != nil {
+	if err = writePrivateFile(target+".key", key); err != nil {
 		return err
 	}
 	files := map[string]string{}
@@ -64,7 +64,7 @@ func BackupDatabase(ctx context.Context, source, destination string) error {
 		files[name] = hash
 	}
 	manifest, _ := json.MarshalIndent(Object{"schema": "jieheng.backup/1", "created_at": Stamp(), "files": files}, "", "  ")
-	if err = os.WriteFile(filepath.Join(destination, "manifest.json"), manifest, 0600); err != nil {
+	if err = writePrivateFile(filepath.Join(destination, "manifest.json"), manifest); err != nil {
 		return err
 	}
 	if err = VerifyBackup(ctx, destination); err != nil {
@@ -78,14 +78,11 @@ func backupOpen(path string, readOnly bool) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	u := url.URL{Scheme: "file", Path: abs}
-	q := u.Query()
+	q := url.Values{"_busy_timeout": {"5000"}}
 	if readOnly {
 		q.Set("mode", "ro")
 	}
-	q.Set("_busy_timeout", "5000")
-	u.RawQuery = q.Encode()
-	db, err := sql.Open("sqlite", u.String())
+	db, err := sql.Open("sqlite", sqliteFileURI(abs, q))
 	if err == nil {
 		db.SetMaxOpenConns(1)
 	}
@@ -96,8 +93,12 @@ func backupKey(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return nil, fmt.Errorf("凭据主密钥须为权限 0600 的普通文件")
+	private, err := IsPrivateFile(path, info)
+	if err != nil {
+		return nil, err
+	}
+	if !private {
+		return nil, fmt.Errorf("凭据主密钥须为仅当前用户可读写（权限 0600）的普通文件；%s", PrivateFileHint(path))
 	}
 	key, err := os.ReadFile(path)
 	if err == nil && len(key) != 32 {
@@ -168,7 +169,7 @@ func RestoreBackup(ctx context.Context, source, destination string) error {
 	if err := VerifyBackup(ctx, source); err != nil {
 		return err
 	}
-	if err := os.Mkdir(destination, 0700); err != nil {
+	if err := mkdirPrivate(destination); err != nil {
 		return fmt.Errorf("还原目录必须为尚不存在的新目录: %w", err)
 	}
 	success := false
@@ -182,7 +183,7 @@ func RestoreBackup(ctx context.Context, source, destination string) error {
 		if err != nil {
 			return err
 		}
-		out, err := os.OpenFile(filepath.Join(destination, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		out, err := createPrivateFile(filepath.Join(destination, name))
 		if err != nil {
 			in.Close()
 			return err

@@ -72,7 +72,7 @@ export class Diagram {
       const preference = sessionStorage.getItem(this.draftKey + ".flow-motion");
       if (preference !== null) this.flowMotion = preference === "on";
     } catch {}
-    root.innerHTML = `<div class="toolbar" role="toolbar" aria-label="架构绘图工具"><button class="btn small" data-dfd="view-mode" title="实体建模或展开内部 DFD">${graph.view_mode === "dfd" ? "展开 DFD" : "实体视图"}</button><select name="new-entity-type" aria-label="新增实体类型" style="width:auto;min-width:100px">${Object.entries(
+    root.innerHTML = `<div class="toolbar" role="toolbar" aria-label="架构绘图工具"><div class="toolbar-tools"><span class="toolbar-group"><button class="btn small" data-dfd="view-mode" title="实体建模或展开内部 DFD">${graph.view_mode === "dfd" ? "展开 DFD" : "实体视图"}</button><select name="new-entity-type" aria-label="新增实体类型" style="width:auto;min-width:100px">${Object.entries(
       {
         ...entityTypes,
         ...(graph.view_mode === "dfd"
@@ -83,7 +83,7 @@ export class Diagram {
       .map(([key, label]) => `<option value="${key}">${label}</option>`)
       .join(
         "",
-      )}</select><button class="btn small" data-dfd="add-selected-entity">＋ 添加节点</button><button class="btn small" data-dfd="add-boundary">＋ 信任边界</button><span class="separator"></span><button class="btn small" data-dfd="undo" title="撤销">↶</button><button class="btn small" data-dfd="redo" title="重做">↷</button><button class="btn small" data-dfd="fit">适合画布</button><button class="btn small" data-dfd="lanes" aria-pressed="${graph.equal_spacing}">通道间距</button><button class="btn small" data-dfd="motion" aria-pressed="true" title="显示数据流方向动画">流动效果</button><button class="btn small" data-dfd="numbers" aria-pressed="${graph.show_numbers !== false}">显示编号</button><button class="btn small" data-dfd="focus">专注画布</button><button class="btn small" data-dfd="export-static">导出静态图</button><span class="spacer"></span><button class="btn primary small" data-dfd="save" title="保存架构并自动同步资产清单">保存架构</button></div><details style="padding:8px 12px;border-bottom:1px solid #e5e9f0;color:#687281;font-size:12px"><summary style="cursor:pointer">图形与通信图例</summary><p style="margin:8px 0 0">白色卡片：设备；灰色卡片：外部实体；浅蓝色：处理过程或软件；浅绿色：数据存储；蓝色虚线框：信任边界。</p><p style="margin:8px 0 0">实线：有线或未分类；虚线：无线；点线：逻辑连接。协议与无线图标显示在线路标签中。红色表示强调的跨界流，浅灰色表示内部流，棕色表示电能流。箭头表示流向，跨线桥表示交叉但不相连。选中连线后，拖动两端圆点换边、拖动方点调整线路。</p></details><div class="canvas-layout"><div class="canvas-stage"><svg role="group" aria-label="系统数据流图" tabindex="0"></svg></div><aside class="canvas-inspector"></aside></div><div class="canvas-hint"><span class="hint-text">选中连线后拖动圆点换边、方点调整线路；拖动标签改位置。空白处拖动平移，Ctrl + 滚轮缩放。</span><span class="save-state"></span></div>`;
+      )}</select><button class="btn small" data-dfd="add-selected-entity">＋ 添加节点</button><button class="btn small" data-dfd="add-boundary">＋ 信任边界</button></span><span class="toolbar-group"><button class="btn small" data-dfd="undo" title="撤销">↶</button><button class="btn small" data-dfd="redo" title="重做">↷</button></span><span class="toolbar-group"><button class="btn small" data-dfd="fit">适合画布</button><button class="btn small" data-dfd="lanes" aria-pressed="${graph.equal_spacing}">通道间距</button><button class="btn small" data-dfd="motion" aria-pressed="true" title="显示数据流方向动画">流动效果</button><button class="btn small" data-dfd="numbers" aria-pressed="${graph.show_numbers !== false}">显示编号</button><button class="btn small" data-dfd="focus">专注画布</button><button class="btn small" data-dfd="export-static">导出静态图</button></span></div><button class="btn primary small" data-dfd="save" title="保存架构并自动同步资产清单">保存架构</button></div><details style="padding:8px 12px;border-bottom:1px solid #e5e9f0;color:#687281;font-size:12px"><summary style="cursor:pointer">图形与通信图例</summary><p style="margin:8px 0 0">白色卡片：设备；灰色卡片：外部实体；浅蓝色：处理过程或软件；浅绿色：数据存储；蓝色虚线框：信任边界。</p><p style="margin:8px 0 0">实线：有线或未分类；虚线：无线；点线：逻辑连接。协议与无线图标显示在线路标签中。红色表示强调的跨界流，浅灰色表示内部流，棕色表示电能流。箭头表示流向，跨线桥表示交叉但不相连。选中连线后，拖动两端圆点换边、拖动方点调整线路。</p></details><div class="canvas-layout"><div class="canvas-stage"><svg role="group" aria-label="系统数据流图" tabindex="0"></svg></div><aside class="canvas-inspector"></aside></div><div class="canvas-hint"><span class="hint-text">选中连线后拖动圆点换边、方点调整线路；拖动标签改位置。空白处拖动平移，Ctrl + 滚轮缩放。</span><span class="save-state"></span></div>`;
     this.svg = root.querySelector("svg");
     this.inspector = root.querySelector(".canvas-inspector");
     this.hint = root.querySelector(".hint-text");
@@ -313,7 +313,8 @@ export class Diagram {
       return;
     }
     if (action === "focus") {
-      this.root.classList.toggle("canvas-focused");
+      if (this.root.classList.toggle("canvas-focused"))
+        this.root.scrollIntoView({ block: "start" });
       this.fit();
       return;
     }
